@@ -23,8 +23,8 @@ def get_llm(complex_request: bool = False) -> ChatGoogleGenerativeAI:
         model=COMPLEX_MODEL if complex_request else FAST_MODEL,
         google_api_key=API_KEY,
         temperature=0.3,
-        timeout=120,
-        max_retries=2,
+        timeout=25,
+        max_retries=0,
         # Specialist findings are deliberately compact; Lumi synthesis is allowed
         # enough room for complete roadmaps and cross-module advice.
         max_output_tokens=4096 if complex_request else 750,

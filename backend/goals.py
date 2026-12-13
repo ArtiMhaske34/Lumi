@@ -1,5 +1,7 @@
-from fastapi import APIRouter
-from pydantic import BaseModel
+from backend.session import uid
+from fastapi import APIRouter, Query, HTTPException
+from pydantic import BaseModel, Field
+from datetime import date
 
 from database.db import SessionLocal
 from database.models import Goal
@@ -13,11 +15,11 @@ router = APIRouter()
 
 class GoalRequest(BaseModel):
 
-    title: str
+    title: str = Field(min_length=1, max_length=160, pattern=r"\S")
     description: str
     category: str
     priority: str
-    deadline: str
+    deadline: date
 
 
 # ==========================
@@ -30,12 +32,12 @@ def add_goal(data: GoalRequest):
     db = SessionLocal()
 
     new_goal = Goal(
-        user_id=1,
+        user_id=uid(),
         title=data.title,
         description=data.description,
         category=data.category,
         priority=data.priority,
-        deadline=data.deadline,
+        deadline=str(data.deadline),
         progress=0,
         status="In Progress"
     )
@@ -57,7 +59,7 @@ def get_goals():
 
     db = SessionLocal()
 
-    goals = db.query(Goal).all()
+    goals = db.query(Goal).filter(Goal.user_id == uid()).all()
 
     result = []
 
@@ -84,22 +86,21 @@ def get_goals():
 @router.put("/update-progress/{goal_id}")
 def update_progress(
     goal_id: int,
-    progress: int
+    progress: int = Query(ge=0, le=100)
 ):
 
     db = SessionLocal()
 
-    goal = db.query(Goal).filter(
+    goal = db.query(Goal).filter(Goal.user_id == uid()).filter(
         Goal.id == goal_id
     ).first()
 
     if not goal:
 
-        return {
-            "error": "Goal not found"
-        }
+        raise HTTPException(404, "Goal not found")
 
     goal.progress = progress
+    goal.status = "Completed" if progress == 100 else "In Progress"
 
     db.commit()
 
@@ -117,15 +118,13 @@ def complete_goal(goal_id: int):
 
     db = SessionLocal()
 
-    goal = db.query(Goal).filter(
+    goal = db.query(Goal).filter(Goal.user_id == uid()).filter(
         Goal.id == goal_id
     ).first()
 
     if not goal:
 
-        return {
-            "error": "Goal not found"
-        }
+        raise HTTPException(404, "Goal not found")
 
     goal.progress = 100
     goal.status = "Completed"
@@ -146,15 +145,13 @@ def delete_goal(goal_id: int):
 
     db = SessionLocal()
 
-    goal = db.query(Goal).filter(
+    goal = db.query(Goal).filter(Goal.user_id == uid()).filter(
         Goal.id == goal_id
     ).first()
 
     if not goal:
 
-        return {
-            "error": "Goal not found"
-        }
+        raise HTTPException(404, "Goal not found")
 
     db.delete(goal)
 

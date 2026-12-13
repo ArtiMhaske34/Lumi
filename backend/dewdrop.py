@@ -1,4 +1,5 @@
-from fastapi import APIRouter
+from backend.session import uid
+from fastapi import Query, APIRouter
 from datetime import date
 
 from database.db import SessionLocal
@@ -15,16 +16,14 @@ def get_today_record(db):
 
     today = str(date.today())
 
-    record = db.query(
-        WaterTracker
-    ).filter(
+    record = db.query(WaterTracker).filter(WaterTracker.user_id == uid()).filter(
         WaterTracker.date == today
     ).first()
 
     if not record:
 
         record = WaterTracker(
-            user_id=1,
+            user_id=uid(),
             date=today,
             water_intake=0,
             daily_goal=3000
@@ -42,7 +41,7 @@ def get_today_record(db):
 # ==========================
 
 @router.post("/add-water")
-def add_water(amount: int):
+def add_water(amount: int = Query(gt=0, le=10000)):
 
     db = SessionLocal()
 
@@ -80,7 +79,7 @@ def water_today():
 # ==========================
 
 @router.put("/update-water-goal")
-def update_goal(goal: int):
+def update_goal(goal: int = Query(gt=0, le=20000)):
 
     db = SessionLocal()
 
@@ -124,9 +123,7 @@ def water_history():
 
     db = SessionLocal()
 
-    records = db.query(
-        WaterTracker
-    ).all()
+    records = db.query(WaterTracker).filter(WaterTracker.user_id == uid()).all()
 
     result = []
 
@@ -149,9 +146,7 @@ def get_forest():
 
     db = SessionLocal()
 
-    records = db.query(
-        WaterTracker
-    ).order_by(
+    records = db.query(WaterTracker).filter(WaterTracker.user_id == uid()).order_by(
         WaterTracker.date.desc()
     ).all()
 
@@ -184,9 +179,7 @@ def get_streak():
 
     db = SessionLocal()
 
-    records = db.query(
-        WaterTracker
-    ).order_by(
+    records = db.query(WaterTracker).filter(WaterTracker.user_id == uid()).order_by(
         WaterTracker.date.desc()
     ).all()
 
@@ -216,9 +209,7 @@ def get_achievements():
 
     db = SessionLocal()
 
-    records = db.query(
-        WaterTracker
-    ).all()
+    records = db.query(WaterTracker).filter(WaterTracker.user_id == uid()).all()
 
     fruit_trees = 0
 

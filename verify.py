@@ -15,15 +15,15 @@ CASES = [
     ("I feel tired", "wellness", "wellness"),
     ("Plan my career", "future", "future goal skill_gap"),
     ("Hello", "general", "goal progress"),
-    ("Study my career options", "study", "study skill_gap"),
-    ("I want to get better at Python", "general", "goal progress"),
-    ("Plan a one-year roadmap", "goal", "goal skill_gap"),
+    ("Study my career options", "study", "study future"),
+    ("I want to get better at Python", "skill_gap", "skill_gap study"),
+    ("Plan a one-year roadmap", "goal", "goal future"),
 ]
 
 
 def verify():
     paths = app.openapi()["paths"]
-    assert len(paths) == 45 and "/ai/lumi" in paths and "/ai/chat" in paths
+    assert len(paths) == 47 and "/ai/lumi" in paths and "/ai/chat" in paths
     digest = password_digest("sample")
     assert matches("sample", digest) and not matches("other", digest)
     assert digest != password_digest("sample")
@@ -31,7 +31,7 @@ def verify():
               "study goal progress wellness skill_gap future memory".split()}
     for agent in agents.values():
         agent.run.return_value = "NONE"
-    search = Mock(return_value=[{"content": "test passage"}])
+    search = Mock(return_value=[{"content": "test passage", "source": {"title":"Test", "location":"Page 1"}}])
     with patch.multiple(graph, **agents, retrieve=search,
                         memory_context=lambda uid: "", build_life_context=lambda uid: "",
                         ask=Mock(return_value="merged"), remember=Mock()):

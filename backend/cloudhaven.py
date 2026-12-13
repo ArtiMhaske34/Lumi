@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
+from backend.session import uid
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 
@@ -21,7 +22,6 @@ MOOD_SCORE = {
 
 
 class CheckInRequest(BaseModel):
-    user_id: int = Field(default=1, ge=1)
     mood: str
     stress: int = Field(ge=1, le=10)
     energy: int = Field(ge=1, le=10)
@@ -41,11 +41,11 @@ def check_in(data: CheckInRequest):
     score = calculate_score(data.mood, data.stress, data.energy)
     with SessionLocal() as db:
         record = db.query(CloudhavenEntry).filter(
-            CloudhavenEntry.user_id == data.user_id,
+            CloudhavenEntry.user_id == uid(),
             CloudhavenEntry.date == today,
         ).first()
         if not record:
-            record = CloudhavenEntry(user_id=data.user_id, date=today)
+            record = CloudhavenEntry(user_id=uid(), date=today)
             db.add(record)
         record.mood = data.mood
         record.stress = data.stress
@@ -57,10 +57,10 @@ def check_in(data: CheckInRequest):
 
 
 @router.get("/cloudhaven/today")
-def today(user_id: int = Query(default=1, ge=1)):
+def today():
     with SessionLocal() as db:
         record = db.query(CloudhavenEntry).filter(
-            CloudhavenEntry.user_id == user_id,
+            CloudhavenEntry.user_id == uid(),
             CloudhavenEntry.date == str(date.today()),
         ).first()
         if not record:
@@ -76,10 +76,10 @@ def today(user_id: int = Query(default=1, ge=1)):
 
 
 @router.get("/cloudhaven/history")
-def history(user_id: int = Query(default=1, ge=1)):
+def history():
     with SessionLocal() as db:
         records = db.query(CloudhavenEntry).filter(
-            CloudhavenEntry.user_id == user_id
+            CloudhavenEntry.user_id == uid()
         ).order_by(CloudhavenEntry.date.asc()).all()
         return [
             {
@@ -93,10 +93,10 @@ def history(user_id: int = Query(default=1, ge=1)):
 
 
 @router.get("/cloudhaven/streak")
-def streak(user_id: int = Query(default=1, ge=1)):
+def streak():
     with SessionLocal() as db:
         records = {
-            r.date: r for r in db.query(CloudhavenEntry).filter(CloudhavenEntry.user_id == user_id).all()
+            r.date: r for r in db.query(CloudhavenEntry).filter(CloudhavenEntry.user_id == uid()).all()
         }
         count = 0
         current = date.today()
@@ -107,9 +107,9 @@ def streak(user_id: int = Query(default=1, ge=1)):
 
 
 @router.get("/cloudhaven/achievements")
-def achievements(user_id: int = Query(default=1, ge=1)):
+def achievements():
     with SessionLocal() as db:
-        records = db.query(CloudhavenEntry).filter(CloudhavenEntry.user_id == user_id).all()
+        records = db.query(CloudhavenEntry).filter(CloudhavenEntry.user_id == uid()).all()
         count = len(records)
         achievements = []
         if count >= 1:

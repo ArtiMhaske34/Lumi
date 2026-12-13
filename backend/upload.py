@@ -1,5 +1,6 @@
 from uuid import uuid4
 from pathlib import Path
+from backend.session import uid
 from fastapi import HTTPException
 from fastapi import APIRouter, UploadFile, File
 import shutil
@@ -7,11 +8,8 @@ import os
 
 from backend.file_utils import extract_text
 
-from backend.gemini_service import (
-    generate_summary,
-    generate_subject,
-    generate_tags
-)
+from backend.ai_engine.rag.retriever import sections, PERSIST_DIR
+import zipfile
 
 from database.db import SessionLocal
 from database.models import File as FileModel
@@ -31,27 +29,33 @@ async def upload_file(file: UploadFile = File(...)):
         raise HTTPException(status_code=415, detail="Unsupported document format")
     file_path = os.path.join(upload_dir, uuid4().hex + suffix)
 
-    with open(file_path, "wb") as buffer:
-        shutil.copyfileobj(
-            file.file,
-            buffer
-        )
-
+    data = await file.read(5 * 1024 * 1024 + 1)
+    if len(data) > 5 * 1024 * 1024:
+        raise HTTPException(413, "Maximum upload size is 5 MB")
+    target = Path(file_path)
+    try:
+        if suffix in {".txt", ".md"} and "\x00" in data.decode("utf8"):
+            raise ValueError
+        if suffix == ".pdf" and not data.startswith(b"%PDF-"):
+            raise ValueError
+        target.write_bytes(data)
+        if suffix in {".docx", ".pptx"}:
+            with zipfile.ZipFile(target) as archive:
+                if sum(i.file_size for i in archive.infolist()) > 32 * 1024 * 1024:
+                    raise ValueError
+        if not any(text.strip() for _, text in sections(file_path)):
+            raise ValueError
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise HTTPException(422, "Use a readable document with extractable text.")
     db = SessionLocal()
-
-    # Extract text
-    text = extract_text(file_path)
-
-    # Generate AI metadata
-    subject = generate_subject(text)
-
-    tags = generate_tags(text)
-
-    summary = generate_summary(text)
+    subject = Path(file.filename).stem.replace("_", " ")[:100]
+    tags = suffix[1:].upper()
+    summary = "Not Generated Yet"
 
     # Save in DB
     new_file = FileModel(
-        user_id=1,
+        user_id=uid(),
         title=file.filename,
         file_name=file.filename,
         file_path=file_path,
@@ -63,6 +67,7 @@ async def upload_file(file: UploadFile = File(...)):
 
     db.add(new_file)
     db.commit()
+    (PERSIST_DIR / str(uid()) / "current").unlink(missing_ok=True)
 
     return {
         "message": "File uploaded and saved to database",
@@ -77,7 +82,7 @@ def get_files():
 
     db = SessionLocal()
 
-    files = db.query(FileModel).all()
+    files = db.query(FileModel).filter(FileModel.user_id == uid()).all()
 
     result = []
 
@@ -88,7 +93,6 @@ def get_files():
             "title": file.title,
             "file_name": file.file_name,
             "file_type": file.file_type,
-            "file_path": file.file_path,
             "subject": file.subject,
             "summary": file.summary,
             "tags": file.tags

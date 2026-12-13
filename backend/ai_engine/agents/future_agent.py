@@ -1,13 +1,5 @@
 from .base import ask
 
-def run(message, context):
-    return ask(
-        "You are the Future Agent. Return concise structured findings for Lumi, "
-        "not a user-facing essay. Identify the long-term direction, milestones, "
-        f"habits, and one risk in at most 6 bullets. Request: {message}\nContext: {context}"
-    )
-from .base import ask
-
 
 def run(message, context):
     prompt = f"""

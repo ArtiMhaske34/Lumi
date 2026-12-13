@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 
+from backend.session import uid
 from fastapi import APIRouter, Query
 
 from database.db import SessionLocal
@@ -16,16 +17,14 @@ def get_today_record(db):
 
     today = str(date.today())
 
-    record = db.query(
-        BloomTracker
-    ).filter(
+    record = db.query(BloomTracker).filter(BloomTracker.user_id == uid()).filter(
         BloomTracker.date == today
     ).first()
 
     if not record:
 
         record = BloomTracker(
-            user_id=1,
+            user_id=uid(),
             date=today,
             height=0,
             weight=0,
@@ -172,7 +171,7 @@ def fitness_level():
 @router.get("/bloom-streak")
 def bloom_streak():
     with SessionLocal() as db:
-        records = {record.date: record for record in db.query(BloomTracker).all()}
+        records = {record.date: record for record in db.query(BloomTracker).filter(BloomTracker.user_id == uid()).all()}
         streak = 0
         check_date = date.today()
         while True:
@@ -191,7 +190,7 @@ def bloom_streak():
 @router.get("/bloom-achievements")
 def bloom_achievements():
     with SessionLocal() as db:
-        records = db.query(BloomTracker).all()
+        records = db.query(BloomTracker).filter(BloomTracker.user_id == uid()).all()
         active_days = sum(record.steps > 0 for record in records)
         lifetime_steps = sum(record.steps for record in records)
         achievements = []
@@ -213,7 +212,7 @@ def bloom_achievements():
 @router.get("/bloom-history")
 def bloom_history():
     with SessionLocal() as db:
-        records = db.query(BloomTracker).order_by(BloomTracker.date.asc()).all()
+        records = db.query(BloomTracker).filter(BloomTracker.user_id == uid()).order_by(BloomTracker.date.asc()).all()
         return [
             {
                 "date": record.date,

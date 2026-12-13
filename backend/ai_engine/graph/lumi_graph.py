@@ -18,68 +18,39 @@ from backend.ai_engine.agents.base import ask
 from backend.ai_engine.rag.retriever import retrieve
 
 
+import re
+
+RULES = {
+    "study": r"study|learn|notes?|pdf|quiz|flashcards?|explain|revise|revision|exam|teach|practice|understand",
+    "goal": r"goals?|roadmap|milestones?|achieve|deadline|target|objective|schedule",
+    "progress": r"progress|streak|performance|improving|improved|how far|on track|completed",
+    "skill_gap": r"skills?|skill gap|weakness|weak spots|missing|better at|struggling|gaps?",
+    "wellness": r"stress(?:ed)?|mood|sleep|wellness|tired|exercise|exhausted|energy|burnout|overwhelmed",
+    "future": r"future|career|6 months|1 year|one.year|vision|internship|job|long.term",
+}
+
+
+def intents(message):
+    return [name for name, pattern in RULES.items()
+            if re.search(r"\b(?:" + pattern + r")\b", message.lower())] or ["general"]
+
+
 def classify(state):
-    text = state["message"].lower()
-
-    intent = "general"
-
-    if any(x in text for x in [
-        "study", "learn", "notes", "pdf", "quiz",
-        "flashcard", "explain"
-    ]):
-        intent = "study"
-
-    elif any(x in text for x in [
-        "goal", "roadmap", "milestone", "achieve"
-    ]):
-        intent = "goal"
-
-    elif any(x in text for x in [
-        "progress", "streak", "performance", "improving"
-    ]):
-        intent = "progress"
-
-    elif any(x in text for x in [
-        "skill gap", "skills", "weakness", "missing skill"
-    ]):
-        intent = "skill_gap"
-
-    elif any(x in text for x in [
-        "stress", "mood", "sleep", "wellness",
-        "tired", "exercise"
-    ]):
-        intent = "wellness"
-
-    elif any(x in text for x in [
-        "future", "career", "6 months", "1 year", "vision"
-    ]):
-        intent = "future"
-
-    return {
-        "intent": intent,
-        "memories": memory_context(state.get("user_id", 1)),
-        "life_context": build_life_context(state.get("user_id", 1)),
-    }
+    user = state["user_id"]
+    selected = intents(state["message"])
+    memories = memory_context(user) if state.get("use_memory") else ""
+    return {"intent": selected[0], "intents": selected, "memories": memories,
+            "life_context": build_life_context(user)}
 
 
 def fanout(state):
-    mapping = {
-        "goal": ["goal", "skill_gap"],
-        "study": ["study", "skill_gap"],
-        "progress": ["progress", "skill_gap"],
-        "skill_gap": ["skill_gap", "study"],
-        "wellness": ["wellness"],
-        "future": ["future", "goal", "skill_gap"],
-        "general": ["goal", "progress"],
-    }
-
-    return [
-        Send(name, state)
-        for name in mapping.get(
-            state.get("intent", "general"),
-            ["goal"]
-        )
-    ]
+    mapping = {"goal": ["goal", "skill_gap"], "study": ["study", "skill_gap"],
+               "progress": ["progress", "skill_gap"], "skill_gap": ["skill_gap", "study"],
+               "wellness": ["wellness"], "future": ["future", "goal", "skill_gap"],
+               "general": ["goal", "progress"]}
+    selected = state["intents"]
+    names = selected if len(selected) > 1 else mapping[selected[0]]
+    return [Send(name, state) for name in names]
 
 
 def make_agent(name, fn):
@@ -92,20 +63,22 @@ def make_agent(name, fn):
         # RAG is used by the Study Agent.
         if name == "study":
             try:
-                hits = retrieve(state["message"], user_id=state.get("user_id", 1))
+                hits = retrieve(state["message"], user_id=state["user_id"])
 
                 if hits:
                     context += "\n\n" + "\n\n".join(
-                        h["content"] for h in hits
+                        h["source"]["title"] + " " + h["source"]["location"] + " " + h["content"] for h in hits
                     )
 
             except Exception as exc:
-                context += f"\nRAG unavailable: {exc}"
+                context += "\nRetrieval unavailable. Do not claim support from notes."
 
-        result = fn.run(
-            state["message"],
-            context
-        )
+        try:
+            result = fn.run(state["message"], context)
+            if not result:
+                raise ValueError
+        except Exception:
+            return {"agent_results": [{"agent": name, "result": "", "failed": True}]}
 
         return {
             "agent_results": [
@@ -120,9 +93,11 @@ def make_agent(name, fn):
 
 
 def synthesize(state):
+    if not any(r["result"] for r in state["agent_results"]):
+        return {"final_response": "The specialists are unavailable. Please retry."}
     results = "\n\n".join(
         f"[{r['agent']}]\n{r['result']}"
-        for r in state.get("agent_results", [])
+        for r in state.get("agent_results", []) if r["result"]
     )
 
     prompt = f"""
@@ -157,10 +132,15 @@ SPECIALIST ANALYSES:
 {results}
 """
 
-    return {"final_response": ask(prompt, complex_request=True)}
+    try:
+        return {"final_response": ask(prompt, complex_request=True)}
+    except Exception:
+        return {"final_response": "Synthesis unavailable. Individual findings:\n" + results}
 
 
 def save_memory(state):
+    if not state.get("use_memory") or any(r.get("failed") for r in state["agent_results"]):
+        return {}
     try:
         candidate = memory_agent.run(
             state["message"],
@@ -169,7 +149,7 @@ def save_memory(state):
 
         if candidate.strip().upper() != "NONE":
             remember(
-                state.get("user_id", 1),
+                state["user_id"],
                 candidate,
                 state.get("intent", "general")
             )
@@ -179,7 +159,7 @@ def save_memory(state):
         # but failures are retained in server logs for diagnosis.
         import logging
 
-        logging.getLogger(__name__).exception("Unable to save long-term memory: %s", exc)
+        logging.getLogger(__name__).warning("Memory write failed (%s)", type(exc).__name__)
 
     return {}
 

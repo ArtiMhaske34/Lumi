@@ -12,6 +12,7 @@ from typing import Any
 import requests
 import streamlit as st
 import pandas as pd
+from design import dashboard, theme, hero
 
 
 # ``app.py`` lives in ``frontend/`` while shared assets live at the project root.
@@ -39,19 +40,24 @@ def api_request(method: str, path: str, **kwargs: Any) -> Any | None:
             method,
             f"{API_BASE_URL}{path}",
             timeout=AI_REQUEST_TIMEOUT_SECONDS if path.startswith("/ai/") else REQUEST_TIMEOUT_SECONDS,
+            headers={"Authorization": "Bearer " + st.session_state.get("token", ""),
+                     "X-Allow-Gemini": "yes" if st.session_state.get("allow") else "no"},
             **kwargs,
         )
     except requests.RequestException as error:
         st.error("Backend connection error. Start FastAPI and try again.")
-        st.caption(f"Details: {error}")
+
         return None
 
+    if response.status_code == 401 and st.session_state.get("token"):
+        st.session_state.clear()
+        st.rerun()
     if not response.ok:
         try:
             detail = response.json().get("detail") or response.json().get("error")
         except ValueError:
             detail = response.text or "No additional details returned."
-        st.error(f"Request failed ({response.status_code}): {detail}")
+        st.error(detail if isinstance(detail, str) else "Please check your inputs.")
         return None
 
     try:
@@ -72,46 +78,46 @@ def render_image(path: str, fallback: str) -> None:
         st.info(fallback)
 
 
-def render_moonlight() -> None:
-    st.title("🌙 Lumi")
-    st.markdown("### Your Personal Growth Companion\n\nLearn 📚 | Grow 🌸 | Focus 🎯 | Thrive ✨")
-    st.divider()
-    st.success("✨ **Lumi**\n\nWelcome back to Moonlight. What would you like to improve today?")
-    st.subheader("🌟 Life Overview")
-
-    files = api_request("GET", "/files") or []
-    goals = api_request("GET", "/goals") or []
-    water = api_request("GET", "/water-today") or {}
-    bloom = api_request("GET", "/bloom-data") or {}
-    active_goals = [goal for goal in goals if goal.get("status") != "Completed"]
-
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("📚 Starlore", f"{len(files)} Notes")
-    col2.metric("🎯 North Star", f"{len(active_goals)} Active Goals")
-    col3.metric("💧 Dewdrop", f"{water.get('water_intake', 0)} ml")
-    bmi_value = bloom.get("bmi")
-    col4.metric("💪 Bloom", f"BMI {bmi_value}" if bmi_value is not None else "BMI --")
-
-    st.divider()
-    st.subheader("🌙 Today's Focus")
-    if active_goals:
-        for goal in active_goals[:3]:
-            st.checkbox(goal.get("title", "Untitled goal"), key=f"focus_goal_{goal.get('id')}")
-    else:
-        st.info("Add a goal in North Star to create your focus list.")
-
-    remaining_water = max(water.get("daily_goal", 0) - water.get("water_intake", 0), 0)
-    if remaining_water:
-        st.caption(f"💧 Hydration reminder: {remaining_water} ml remains for today’s goal.")
-    st.caption("Built with Streamlit + FastAPI. AI recommendations are added only when a real AI endpoint is connected.")
+def render_moonlight():
+    dashboard(api_request)
 
 
 def render_starlore() -> None:
-    st.title("📚 Starlore")
-    st.write("Your AI-powered knowledge vault")
+    hero("Starlore   /   Library", "Study from your notes.", "Search for exact passages locally or enable Gemini for study tools.")
     st.divider()
-    st.subheader("📤 Upload Notes")
-    uploaded_file = st.file_uploader("Choose a file", type=["pdf", "txt", "docx", "md", "pptx"])
+    st.subheader("🔎 Ask your knowledge vault")
+    st.caption("Local search quotes a matching passage. Indexing is optional for Gemini chat.")
+    index_col, query_col = st.columns([1, 2])
+    with index_col:
+        if st.button("🧩 Index My Vault"):
+            result = api_request("POST", "/starlore/reindex", json={})
+            if result is not None:
+                st.success(f"Indexed {result.get('chunks_indexed', 0)} document chunks.")
+    with query_col:
+        vault_question = st.text_input(
+            "Ask a question about your uploaded material",
+            placeholder="Explain what my notes say about gradient descent.",
+            key="vault_question",
+        )
+        if st.button("✨ Ask Starlore"):
+            if not vault_question.strip():
+                st.warning("Ask a question first.")
+            else:
+                result = api_request(
+                    "POST",
+                    "/starlore/query",
+                    json={"question": vault_question.strip()},
+                )
+                if result is not None:
+                    st.info(result.get("response", "No answer returned."))
+                    sources = result.get("sources", [])
+                    if sources:
+                        st.caption("Source · " + ", ".join(sources))
+
+
+    st.divider()
+    st.subheader("Add study material")
+    uploaded_file = st.file_uploader("Choose a file", max_upload_size=5, type=["pdf", "txt", "docx", "md", "pptx"])
     if uploaded_file and st.button("📤 Upload File"):
         result = api_request(
             "POST", "/upload-file",
@@ -181,69 +187,37 @@ def render_starlore() -> None:
                     st.write(result.get("response", result.get("result", "AI result received.")))
 
     st.divider()
-    st.subheader("🔎 Ask your knowledge vault")
-    st.caption("Starlore retrieves relevant chunks from your indexed documents before answering.")
-    user_id = st.session_state.get("user_id", 1)
-    index_col, query_col = st.columns([1, 2])
-    with index_col:
-        if st.button("🧩 Index My Vault"):
-            result = api_request("POST", "/starlore/reindex", json={"user_id": user_id})
-            if result is not None:
-                st.success(f"Indexed {result.get('chunks_indexed', 0)} document chunks.")
-    with query_col:
-        vault_question = st.text_input(
-            "Ask a question about your uploaded material",
-            placeholder="Explain what my notes say about gradient descent.",
-            key="vault_question",
-        )
-        if st.button("✨ Ask Starlore"):
-            if not vault_question.strip():
-                st.warning("Ask a question first.")
-            else:
-                result = api_request(
-                    "POST",
-                    "/starlore/query",
-                    json={"question": vault_question.strip(), "user_id": user_id},
-                )
-                if result is not None:
-                    st.write(result.get("response", "No answer returned."))
-                    sources = result.get("sources", [])
-                    if sources:
-                        st.caption("Grounded in: " + ", ".join(sources))
-
-
 def render_north_star() -> None:
-    st.title("🎯 North Star")
-    st.write("Track your goals and progress")
+    hero("North Star   /   Goals", "Make progress visible.", "Set deadlines and track the work behind each milestone.")
     st.divider()
-    st.subheader("➕ Add Goal")
-    with st.form("add_goal_form", clear_on_submit=True):
-        title = st.text_input("Goal Title")
-        description = st.text_area("Description")
-        category = st.selectbox("Category", ["Career", "Learning", "Health", "Personal", "Finance"])
-        priority = st.selectbox("Priority", ["High", "Medium", "Low"])
-        deadline = st.date_input("Deadline")
-        submitted = st.form_submit_button("➕ Add Goal")
-    if submitted:
-        if not title.strip():
-            st.warning("A goal title is required.")
-        else:
-            result = api_request("POST", "/add-goal", json={"title": title.strip(), "description": description.strip(), "category": category, "priority": priority, "deadline": str(deadline)})
-            if result is not None:
-                rerun_after_success("Goal added successfully.")
-
+    with st.expander("＋  New goal"):
+        with st.form("add_goal_form", clear_on_submit=True):
+            title = st.text_input("Goal Title")
+            description = st.text_area("Description")
+            category = st.selectbox("Category", ["Career", "Learning", "Health", "Personal", "Finance"])
+            priority = st.selectbox("Priority", ["High", "Medium", "Low"])
+            deadline = st.date_input("Deadline")
+            submitted = st.form_submit_button("➕ Add Goal")
+        if submitted:
+            if not title.strip():
+                st.warning("A goal title is required.")
+            else:
+                result = api_request("POST", "/add-goal", json={"title": title.strip(), "description": description.strip(), "category": category, "priority": priority, "deadline": str(deadline)})
+                if result is not None:
+                    rerun_after_success("Goal added successfully.")
+    
     st.divider()
     st.subheader("🎯 My Goals")
     goals = api_request("GET", "/goals")
     if goals is None:
         return
-    st.metric("Total Goals", len(goals))
+
     if not goals:
         st.info("Your North Star is ready when you add your first goal.")
         return
-    for goal in goals:
+    for number, goal in enumerate(goals):
         goal_id = goal.get("id")
-        with st.expander(f"🎯 {goal.get('title', 'Untitled goal')}"):
+        with st.expander(f"🎯 {goal.get('title', 'Untitled goal')}", expanded=number == 0):
             st.write(goal.get("description") or "No description provided.")
             st.caption(f"{goal.get('category', 'Uncategorized')} · {goal.get('priority', 'No priority')} · Due {goal.get('deadline', 'No deadline')}")
             progress = max(0, min(int(goal.get("progress", 0)), 100))
@@ -288,7 +262,7 @@ def render_north_star() -> None:
 
 
 def render_dewdrop() -> None:
-    st.title("💧 Dewdrop")
+    hero("Dewdrop   /   Habits", "Small steps, daily.", "Track water intake and watch your garden grow.")
     st.write("Grow your hydration forest.")
     water = api_request("GET", "/water-today")
     if water is None:
@@ -355,7 +329,7 @@ def bmi_status(bmi: float) -> str:
 
 
 def render_bloom() -> None:
-    st.title("💪 Bloom")
+    hero("Bloom   /   Activity", "Your movement log.", "See how daily activities add up over time.")
     st.write("Track your fitness and wellness journey.")
     st.caption("Bloom supports general wellness tracking; it is not medical advice or diagnosis.")
     st.divider()
@@ -465,11 +439,10 @@ def render_bloom() -> None:
 
 
 def render_cloudhaven() -> None:
-    st.title("🧠 Cloudhaven")
+    hero("Cloudhaven   /   Reflection", "How are you feeling?", "A quick energy check can help shape today’s study plan.")
     st.write("Mental wellness and stress management.")
     st.info("Cloudhaven is a wellness space, not a replacement for professional mental-health care.")
-    user_id = st.session_state.get("user_id", 1)
-    today = api_request("GET", "/cloudhaven/today", params={"user_id": user_id}) or {}
+    today = api_request("GET", "/cloudhaven/today") or {}
 
     with st.form("cloudhaven_check_in"):
         moods = ["😔 Low", "😐 Okay", "🙂 Good", "😊 Great", "🌟 Excellent"]
@@ -482,7 +455,7 @@ def render_cloudhaven() -> None:
         result = api_request(
             "POST",
             "/cloudhaven/check-in",
-            json={"mood": mood, "stress": stress, "energy": energy, "reflection": reflection, "user_id": user_id},
+            json={"mood": mood, "stress": stress, "energy": energy, "reflection": reflection},
         )
         if result is not None:
             rerun_after_success("Your check-in was saved.")
@@ -496,7 +469,7 @@ def render_cloudhaven() -> None:
     if mood in ("😔 Low",) or stress >= 8:
         st.write("Try a gentle reset: breathe in for 4, hold for 4, and exhale for 6—repeat five times.")
 
-    history = api_request("GET", "/cloudhaven/history", params={"user_id": user_id}) or []
+    history = api_request("GET", "/cloudhaven/history") or []
     if history:
         history_df = pd.DataFrame(history)
         if {"date", "wellness_score"}.issubset(history_df.columns):
@@ -515,9 +488,15 @@ def render_cloudhaven() -> None:
 
 
 def render_lumi() -> None:
-    st.title("✨ Lumi")
-    st.write("Your personal AI companion.")
-    st.caption("Lumi is designed to eventually combine your goals, learning, fitness, and personal context.")
+    hero("Lumi   /   Assistant", "What’s on your mind?", "Ask about your study goals, progress or career plans.")
+    st.subheader("Try a question")
+    suggestions = ["Which skills should I study for my internship?", "How far am I from my goals?", "I feel tired. How should I revise for my exam?"]
+    chosen = None
+    for col, example in zip(st.columns(3), suggestions):
+        if col.button(example, width="stretch", disabled=not st.session_state.allow):
+            chosen = example
+    if not st.session_state.allow:
+        st.info("Enable Gemini in the sidebar to start a conversation. Local planning and note search work without it.")
 
     if "lumi_messages" not in st.session_state:
         st.session_state.lumi_messages = []
@@ -526,7 +505,7 @@ def render_lumi() -> None:
         with st.chat_message(role):
             st.write(content)
 
-    message = st.chat_input("What should I focus on today?")
+    message = st.chat_input("What should I focus on today?", disabled=not st.session_state.allow) or chosen
     if message:
         st.session_state.lumi_messages.append(("user", message))
         with st.chat_message("user"):
@@ -535,9 +514,13 @@ def render_lumi() -> None:
         result = api_request(
             "POST",
             "/ai/lumi",
-            json={"message": message, "user_id": st.session_state.get("user_id", 1)},
+            json={"message": message, "use_memory": st.session_state.get("memory", False)},
         )
         response_text = None if result is None else result.get("response", "Lumi responded.")
+        if result:
+            st.caption("Selected specialists · " + " / ".join(result.get("agents", [])))
+            if result.get("unavailable"):
+                st.warning("Unavailable · " + ", ".join(result["unavailable"]))
         if response_text:
             st.session_state.lumi_messages.append(("assistant", response_text))
             with st.chat_message("assistant"):
@@ -558,57 +541,6 @@ def render_tomorrowland() -> None:
 
         /* ================================
            HERO
-        ================================= */
-
-        .tl-hero {
-            position: relative;
-            padding: 34px 36px;
-            margin: 8px 0 28px 0;
-            border-radius: 26px;
-            background:
-                radial-gradient(circle at 85% 20%, rgba(139,124,246,0.28), transparent 30%),
-                radial-gradient(circle at 15% 80%, rgba(90,180,255,0.12), transparent 30%),
-                linear-gradient(135deg, #151225 0%, #241d43 52%, #11111d 100%);
-            border: 1px solid rgba(255,255,255,0.10);
-            box-shadow: 0 18px 45px rgba(0,0,0,0.20);
-            overflow: hidden;
-        }
-
-        .tl-hero::after {
-            content: "✦";
-            position: absolute;
-            right: 34px;
-            top: 22px;
-            font-size: 70px;
-            opacity: 0.08;
-        }
-
-        .tl-eyebrow {
-            font-size: 13px;
-            letter-spacing: 2px;
-            text-transform: uppercase;
-            color: #aaa2d6;
-            font-weight: 700;
-            margin-bottom: 8px;
-        }
-
-        .tl-title {
-            font-size: 38px;
-            font-weight: 850;
-            line-height: 1.15;
-            margin-bottom: 10px;
-        }
-
-        .tl-subtitle {
-            font-size: 16px;
-            line-height: 1.65;
-            color: #c8c2df;
-            max-width: 720px;
-        }
-
-
-        /* ================================
-           SECTION LABELS
         ================================= */
 
         .tl-section-label {
@@ -822,22 +754,8 @@ def render_tomorrowland() -> None:
     # PAGE HEADER
     # ---------------------------------------------------------
 
-    st.markdown(
-        """
-        <div class="tl-hero">
-            <div class="tl-eyebrow">LUMI · FUTURE PLANNING</div>
-            <div class="tl-title">🔮 Meet Your Future Self</div>
-            <div class="tl-subtitle">
-                Describe the person you want to become.
-                Tomorrowland turns that vision into a practical roadmap,
-                milestones, habits and next actions.
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    hero("Tomorrowland   /   Future planning", "Meet Your Future Self", "Turn a career ambition into milestones, habits and next steps.")
 
-    # ---------------------------------------------------------
     # FUTURE VISION
     # ---------------------------------------------------------
 
@@ -965,7 +883,7 @@ Be specific, realistic and actionable.
                     "/ai/lumi",
                     json={
                         "message": prompt,
-                        "user_id": 1,
+                        "use_memory": st.session_state.get("memory", False),
                     },
                 )
 
@@ -1320,7 +1238,7 @@ Do not give generic motivational advice.
                     "/ai/lumi",
                     json={
                         "message": question_prompt,
-                        "user_id": 1,
+                        "use_memory": st.session_state.get("memory", False),
                     },
                 )
 
@@ -1349,8 +1267,44 @@ Do not give generic motivational advice.
     
 
 
-st.sidebar.title("🌙 Lumi")
+theme()
+if not st.session_state.get("token"):
+    hero("Lumi    /    Student workspace", "Your day, in focus.", "Bring notes, deadlines and daily routines together.")
+    mode = st.radio("Account", ["Sign in", "Create account"], horizontal=True, label_visibility="collapsed")
+    with st.form("account"):
+        name = st.text_input("First name") if mode == "Create account" else ""
+        email = st.text_input("Email")
+        password = st.text_input("Password", type="password", help="At least 8 characters")
+        submit = st.form_submit_button(mode)
+    if submit:
+        payload = {"email": email.strip(), "password": password}
+        if mode == "Create account":
+            if not api_request("POST", "/signup", json=dict(payload, name=name.strip())):
+                st.stop()
+        signed = api_request("POST", "/login", json=payload)
+        if signed:
+            st.session_state.update(token=signed["token"], profile=signed["name"].strip() or "Student")
+            st.rerun()
+    st.stop()
+
+st.sidebar.html('<div class="brand">☾ Lumi</div>')
 page = st.sidebar.radio("Navigate", ["🏠 Moonlight", "📚 Starlore", "🎯 North Star", "💧 Dewdrop", "💪 Bloom", "🧠 Cloudhaven", "✨ Lumi", "🔮 Tomorrowland"])
+
+with st.sidebar:
+    st.divider()
+    st.toggle("Enable Gemini", key="allow", help="AI actions share prompts and relevant notes, goals or form entries with Google. Indexing sends note text. Usage may incur charges.")
+    st.toggle("Remember conversations", key="memory", disabled=not st.session_state.allow,
+              help="Allow Lumi to save selected facts and share recent memories in later AI requests.")
+    with st.expander("Saved memories"):
+        for item in api_request("GET", "/memories") or []:
+            st.text(item["memory"])
+        if st.button("Clear all memories"):
+            api_request("DELETE", "/memories")
+            st.rerun()
+    if st.button("Sign out"):
+        api_request("POST", "/logout")
+        st.session_state.clear()
+        st.rerun()
 
 # Keep all eight modules in one consistent page-routing chain.
 if page == "🏠 Moonlight":

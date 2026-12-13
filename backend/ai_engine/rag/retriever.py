@@ -1,110 +1,90 @@
-"""Persistent Chroma retrieval for the user-owned Starlore knowledge vault."""
-
-from __future__ import annotations
-
-import logging
-import os
-import shutil
+"""Local evidence search and optional account-scoped vector retrieval."""
 from pathlib import Path
-
+import os
+import re
+from uuid import uuid4
 from backend.file_utils import extract_text
 from database.db import SessionLocal
-from database.models import File as FileModel
+from database.models import File
+
+PERSIST_DIR = Path("database/chroma_starlore")
 
 
-LOGGER = logging.getLogger(__name__)
-BASE_DIR = Path(__file__).resolve().parents[3]
-PERSIST_DIR = BASE_DIR / "database" / "chroma_starlore"
+def sections(path):
+    path = Path(path)
+    if path.suffix == ".pdf":
+        from pypdf import PdfReader
+        for n, page in enumerate(PdfReader(path).pages, 1):
+            yield f"Page {n}", page.extract_text() or ""
+    elif path.suffix == ".pptx":
+        from pptx import Presentation
+        for n, slide in enumerate(Presentation(path).slides, 1):
+            yield f"Slide {n}", "\n".join(getattr(x, "text", "") for x in slide.shapes)
+    else:
+        for n, line in enumerate(extract_text(str(path)).splitlines(), 1):
+            yield f"Paragraph {n}", line
 
 
-def _rag_dependencies():
-    """Load optional RAG dependencies only when a RAG operation is requested."""
-    try:
-        from langchain_community.vectorstores import Chroma
-        from langchain_google_genai import GoogleGenerativeAIEmbeddings
-        from langchain_text_splitters import RecursiveCharacterTextSplitter
-    except ImportError as exc:
-        raise RuntimeError(
-            "RAG dependencies are missing. Install requirements.txt."
-        ) from exc
-    return Chroma, GoogleGenerativeAIEmbeddings, RecursiveCharacterTextSplitter
-
-
-def _embeddings(embeddings_class):
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
-        raise RuntimeError("GEMINI_API_KEY is required for document embeddings.")
-    return embeddings_class(
-        model=os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001"),
-        google_api_key=api_key,
-    )
-
-
-def build_index(user_id: int | None = None) -> int:
-    """Rebuild the derived vector index from stored documents.
-
-    Source files and SQLite records are never removed. Rebuilding only replaces
-    Chroma's derived embeddings, avoiding duplicate chunks after re-indexing.
-    """
-    chroma_class, embeddings_class, splitter_class = _rag_dependencies()
-    splitter = splitter_class(chunk_size=900, chunk_overlap=150)
-    texts: list[str] = []
-    metadata: list[dict] = []
-
+def passages(user_id):
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+    splitter = RecursiveCharacterTextSplitter(chunk_size=900, chunk_overlap=150)
     with SessionLocal() as db:
-        query = db.query(FileModel)
-        if user_id is not None:
-            query = query.filter(FileModel.user_id == user_id)
-        for file in query.all():
-            try:
-                text = extract_text(file.file_path)
-            except (OSError, ValueError) as exc:
-                LOGGER.warning("Skipping unreadable Starlore file %s: %s", file.id, exc)
-                continue
-            if not text.strip():
-                LOGGER.warning("Skipping empty Starlore file %s", file.id)
-                continue
-            for chunk_number, chunk in enumerate(splitter.split_text(text)):
-                texts.append(chunk)
-                metadata.append(
-                    {
-                        "file_id": file.id,
-                        "user_id": file.user_id,
-                        "title": file.title or file.file_name or "Untitled document",
-                        "chunk": chunk_number,
-                    }
-                )
+        for file in db.query(File).filter_by(user_id=user_id):
+            for location, text in sections(file.file_path):
+                for idx, chunk in enumerate(splitter.split_text(text)):
+                    yield {"content": chunk, "source": dict(title=file.title, location=location,
+                           file_id=file.id, user_id=user_id, chunk=idx)}
 
-    if not texts:
+
+def tokens(text):
+    ignore = set("what is does a an do in at of it the tell me how why about my according to from say notes explain describe and for are can please which i should you this with on".split())
+    return set(re.findall(r"[\w-]+", text.casefold())) - ignore
+
+
+def rank(question, candidates, k=5):
+    terms = tokens(question)
+    scored = []
+    for hit in candidates:
+        words = tokens(hit["content"])
+        overlap = terms & words
+        if overlap and len(overlap) >= 0.75 * len(terms):
+            scored.append((len(overlap), -len(words), hit))
+    return [r[2] for r in sorted(scored, key=lambda r: r[:2], reverse=True)[:k]]
+
+
+def vector_store(user_id, name):
+    from langchain_community.vectorstores import Chroma
+    from langchain_google_genai import GoogleGenerativeAIEmbeddings
+    model = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
+    return Chroma(persist_directory=str(PERSIST_DIR / str(user_id)), collection_name=name,
+                  embedding_function=GoogleGenerativeAIEmbeddings(model=model, google_api_key=os.environ["GEMINI_API_KEY"]))
+
+
+def build_index(user_id):
+    rows = list(passages(user_id))
+    if not rows:
         return 0
-
-    # Vector data is derived and reproducible from the source documents. Clear
-    # it before rebuilding so document re-indexing cannot duplicate chunks.
-    if PERSIST_DIR.exists():
-        shutil.rmtree(PERSIST_DIR)
-    PERSIST_DIR.mkdir(parents=True, exist_ok=True)
-    chroma_class.from_texts(
-        texts=texts,
-        embedding=_embeddings(embeddings_class),
-        metadatas=metadata,
-        persist_directory=str(PERSIST_DIR),
-        collection_name="starlore",
-    )
-    return len(texts)
+    directory = PERSIST_DIR / str(user_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    name = "notes_" + uuid4().hex
+    store = vector_store(user_id, name)
+    store.add_texts([r["content"] for r in rows], metadatas=[r["source"] for r in rows])
+    tmp = directory / name
+    tmp.write_text(name)
+    tmp.replace(directory / "current")
+    return len(rows)
 
 
-def retrieve(query: str, *, user_id: int, k: int = 4) -> list[dict]:
-    """Retrieve user-owned document chunks for a grounded Starlore answer."""
-    if not query.strip():
-        return []
-    if not PERSIST_DIR.exists():
-        build_index(user_id)
-
-    chroma_class, embeddings_class, _ = _rag_dependencies()
-    vector_store = chroma_class(
-        persist_directory=str(PERSIST_DIR),
-        embedding_function=_embeddings(embeddings_class),
-        collection_name="starlore",
-    )
-    documents = vector_store.similarity_search(query, k=k, filter={"user_id": user_id})
-    return [{"content": document.page_content, "source": document.metadata} for document in documents]
+def retrieve(query, *, user_id, k=5):
+    pointer = PERSIST_DIR / str(user_id) / "current"
+    if pointer.exists():
+        try:
+            store = vector_store(user_id, pointer.read_text())
+            docs = store.similarity_search(query, k=k, filter={"user_id": user_id})
+            hits = rank(query, [{"content": d.page_content, "source": d.metadata} for d in docs], k)
+            if hits:
+                return hits
+        except Exception:
+            import logging
+            logging.warning("Vector search unavailable, using local passages")
+    return rank(query, passages(user_id), k)

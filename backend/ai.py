@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.session import uid
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
@@ -57,7 +58,7 @@ def _generate(prompt: str) -> str:
     try:
         return generate_text(prompt)
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail="Service unavailable. Please retry later.") from exc
 
 
 @router.post("/generate-summary")
@@ -70,7 +71,7 @@ def summary(data: SummaryRequest):
 @router.post("/generate-file-summary/{file_id}")
 def generate_file_summary(file_id: int):
     with SessionLocal() as db:
-        file = db.query(FileModel).filter(FileModel.id == file_id).first()
+        file = db.query(FileModel).filter(FileModel.user_id == uid()).filter(FileModel.id == file_id).first()
         if not file:
             raise HTTPException(status_code=404, detail="File not found")
         text = extract_text(file.file_path)
@@ -128,7 +129,7 @@ Keep it realistic for a student.
 @router.post("/ai/study-action")
 def study_action(data: StudyActionRequest):
     with SessionLocal() as db:
-        file = db.query(FileModel).filter(FileModel.id == data.file_id).first()
+        file = db.query(FileModel).filter(FileModel.user_id == uid()).filter(FileModel.id == data.file_id).first()
         if not file:
             raise HTTPException(status_code=404, detail="File not found")
         text = extract_text(file.file_path)

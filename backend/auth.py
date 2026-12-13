@@ -19,7 +19,8 @@ def matches(password, stored):
 
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from backend.session import issue
+from pydantic import BaseModel, Field
 
 from database.db import SessionLocal
 from database.models import User
@@ -31,17 +32,17 @@ router = APIRouter()
 # Signup Schema
 # -------------------------
 class UserSignup(BaseModel):
-    name: str
-    email: str
-    password: str
+    name: str = Field(min_length=1, max_length=60)
+    email: str = Field(max_length=254, pattern=r"^[^@\s]+@[^@\s]+$")
+    password: str = Field(min_length=8, max_length=256)
 
 
 # -------------------------
 # Login Schema
 # -------------------------
 class UserLogin(BaseModel):
-    email: str
-    password: str
+    email: str = Field(max_length=254, pattern=r"^[^@\s]+@[^@\s]+$")
+    password: str = Field(min_length=8, max_length=256)
 
 
 # -------------------------
@@ -50,6 +51,7 @@ class UserLogin(BaseModel):
 @router.post("/signup")
 def signup(user: UserSignup):
 
+    user.email = user.email.strip().lower()
     db = SessionLocal()
 
     existing_user = db.query(User).filter(
@@ -82,6 +84,7 @@ def signup(user: UserSignup):
 @router.post("/login")
 def login(user: UserLogin):
 
+    user.email = user.email.strip().lower()
     db = SessionLocal()
 
     existing_user = db.query(User).filter(
@@ -90,19 +93,19 @@ def login(user: UserLogin):
 
     if not existing_user:
         raise HTTPException(
-            status_code=404,
-            detail="User not found"
+            status_code=401,
+            detail="Invalid credentials"
         )
 
     if not matches(user.password, existing_user.password):
         raise HTTPException(
             status_code=401,
-            detail="Invalid password"
+            detail="Invalid credentials"
         )
 
     return {
         "message": "Login successful",
-        "user_id": existing_user.id,
+        "token": issue(existing_user.id),
         "name": existing_user.name,
         "email": existing_user.email
     }
