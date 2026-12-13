@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+*.db*
+*.sqlite*
+database/chroma_starlore/
+uploads/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.zip
+.streamlit/secrets.toml
